@@ -181,7 +181,15 @@ def _post_smart(channel_id: str, thread_ts: str, text: str) -> None:
 
 def _has_security_keywords(prompt: str) -> bool:
     """Check if prompt contains auth/input/crypto keywords for security override."""
-    patterns = [r"\bauth\b", r"\blogin\b", r"\btoken\b", r"\bcrypto\b", r"\bpassword\b", r"\bsession\b", r"\binjection\b"]
+    patterns = [
+        r"\bauth\b",
+        r"\blogin\b",
+        r"\btoken\b",
+        r"\bcrypto\b",
+        r"\bpassword\b",
+        r"\bsession\b",
+        r"\binjection\b",
+    ]
     lower = prompt.lower()
     return any(re.search(p, lower) for p in patterns)
 
@@ -192,17 +200,24 @@ def _summarize_persona_finding(slot_name: str, slot: dict) -> str:
     if slot_name == "skeptic" and verdict == "reconsider":
         assumptions = slot.get("assumptions", [])
         if assumptions:
-            items = "\n".join(f"- {a.get('claim', '')}: {a.get('risk', '')}" for a in assumptions[:3])
+            items = "\n".join(
+                f"- {a.get('claim', '')}: {a.get('risk', '')}" for a in assumptions[:3]
+            )
             return f"🤨 *Skeptic:*\n{items}"
     if slot_name == "inspector" and verdict in ("gaps", "incomplete"):
         gaps = slot.get("gaps", [])
         if gaps:
-            items = "\n".join(f"- {g.get('location', '')}: {g.get('type', '')}" for g in gaps[:3])
+            items = "\n".join(
+                f"- {g.get('location', '')}: {g.get('type', '')}" for g in gaps[:3]
+            )
             return f"🔍 *Inspector:*\n{items}"
     if slot_name == "infosec" and verdict == "blocker":
         mitigations = slot.get("mitigations", [])
         if mitigations:
-            items = "\n".join(f"- {m.get('threat', '')}: {m.get('defense', '')}" for m in mitigations[:3])
+            items = "\n".join(
+                f"- {m.get('threat', '')}: {m.get('defense', '')}"
+                for m in mitigations[:3]
+            )
             return f"🛡️ *Infosec BLOCKER:*\n{items}"
     return ""
 
@@ -441,7 +456,11 @@ def handle_project_message(event, say, channel_name: str):
                     "turn": session.get("turn_count", 1),
                 }
                 pre_ctx["token_cart"] = {
-                    "enriched_prompt": enriched_context if isinstance(enriched_context, str) else prompt,
+                    "enriched_prompt": (
+                        enriched_context
+                        if isinstance(enriched_context, str)
+                        else prompt
+                    ),
                     "handoff": session.get("handoff", "") or "",
                     "registry": registry_content or "",
                     "file_context": file_context or "",
@@ -465,10 +484,16 @@ def handle_project_message(event, say, channel_name: str):
 
                 # If Toolkeeper gathered context, inject it into the enriched prompt
                 toolkeeper_output = pre_ctx.get("toolkeeper", {})
-                if toolkeeper_output.get("needs_tools") and toolkeeper_output.get("output"):
+                if toolkeeper_output.get("needs_tools") and toolkeeper_output.get(
+                    "output"
+                ):
                     tool_context = toolkeeper_output["output"]
-                    enriched_context = f"{enriched_context}\n\n## Auto-Fetched Context\n{tool_context}"
-                    logger.info(f"Toolkeeper injected {len(tool_context)} chars of context")
+                    enriched_context = (
+                        f"{enriched_context}\n\n## Auto-Fetched Context\n{tool_context}"
+                    )
+                    logger.info(
+                        f"Toolkeeper injected {len(tool_context)} chars of context"
+                    )
 
                 # 6c. Self-research: multi-step investigation for code questions
                 # Fires whenever moderate+ and no tool output was gathered — regardless
@@ -572,7 +597,9 @@ def handle_project_message(event, say, channel_name: str):
                 "turn": session.get("turn_count", 1),
             }
             turn_ctx["token_cart"] = {
-                "enriched_prompt": enriched_context if isinstance(enriched_context, str) else prompt,
+                "enriched_prompt": (
+                    enriched_context if isinstance(enriched_context, str) else prompt
+                ),
                 "handoff": session.get("handoff", "") or "",
                 "registry": registry_content or "",
             }
@@ -610,7 +637,16 @@ def handle_project_message(event, say, channel_name: str):
             # Append persona findings to response
             for slot_name in ("skeptic", "inspector", "infosec"):
                 slot = turn_ctx.get(slot_name, {})
-                if slot.get("verdict") not in (None, "proceed", "complete", "covered", "accessible", "clear", "secure", "resilient"):
+                if slot.get("verdict") not in (
+                    None,
+                    "proceed",
+                    "complete",
+                    "covered",
+                    "accessible",
+                    "clear",
+                    "secure",
+                    "resilient",
+                ):
                     summary = _summarize_persona_finding(slot_name, slot)
                     if summary:
                         response += f"\n\n{summary}"
@@ -626,16 +662,33 @@ def handle_project_message(event, say, channel_name: str):
                     try:
                         if persistence == "thread":
                             from tools.thread_memory import write_thread_memory
+
                             # Append lesson to thread memory
                             existing = session.get("handoff", "") or ""
-                            updated = f"{existing}\n\n### Learned\n- {insight}" if existing else f"### Learned\n- {insight}"
-                            write_thread_memory(project.get("path", ""), project_key, updated)
+                            updated = (
+                                f"{existing}\n\n### Learned\n- {insight}"
+                                if existing
+                                else f"### Learned\n- {insight}"
+                            )
+                            write_thread_memory(
+                                project.get("path", ""), project_key, updated
+                            )
                         elif persistence == "project":
                             from tools.registry import append_to_registry
-                            append_to_registry(project.get("path", ""), "Architecture Rules", f"| {insight[:50]} | learned | auto-extracted |")
+
+                            append_to_registry(
+                                project.get("path", ""),
+                                "Architecture Rules",
+                                f"| {insight[:50]} | learned | auto-extracted |",
+                            )
                         elif persistence == "permanent":
                             from tools.self_improver import reflect_and_update
-                            reflect_and_update(prompt=insight, response="", project_path=project.get("path", "."))
+
+                            reflect_and_update(
+                                prompt=insight,
+                                response="",
+                                project_path=project.get("path", "."),
+                            )
                     except Exception:
                         pass  # best-effort persistence
 
