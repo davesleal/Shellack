@@ -56,6 +56,91 @@ def test_session_posts_output_to_thread():
     assert "Hello world" in call_kwargs["text"]
 
 
+def test_tool_xml_cannot_trigger_a_paragraph_or_canvas_post() -> None:
+    from tools.slack_session import SlackSession
+
+    client = _make_client()
+    backend = _make_backend(
+        chunks=[
+            "Before <function_calls>\n\n",
+            '<invoke name="demo">\n' + "x" * 1000 + "\n\n",
+            "</invoke></function_calls>**after**",
+        ]
+    )
+    session = SlackSession("ts1", "C123", client, backend)
+    session._run_turn("task", True)
+
+    client.canvases_create.assert_not_called()
+    client.chat_postMessage.assert_called_once_with(
+        channel="C123", thread_ts="ts1", text="Before *after*"
+    )
+    client.chat_update.assert_not_called()
+
+
+def test_tool_xml_across_timed_flushes() -> None:
+    from tools.slack_session import SlackSession
+
+    client = _make_client()
+    backend = _make_backend(
+        chunks=[
+            "Starting <fun",
+            'ction_results name="demo">partial',
+            " output</function_res",
+            "ults>Done",
+        ]
+    )
+    session = SlackSession("ts1", "C123", client, backend)
+    with patch("tools.slack_session._CHUNK_PAUSE", 0):
+        session._run_turn("task", True)
+
+    client.chat_postMessage.assert_called_once_with(
+        channel="C123", thread_ts="ts1", text="Starting"
+    )
+    client.chat_update.assert_called_once_with(
+        channel="C123", ts="1234.5678", text="Done"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('a<Invoke name="test">one<invoke>two</invoke>three</INVOKE>b', "ab"),
+        ('a<read_file name="x > y"/><bash>output</bash>b', "ab"),
+        ('a<tool_response name="unfinished', "a"),
+        ("a<tool_callout>ok</tool_callout>b", "a<tool_callout>ok</tool_callout>b"),
+        (
+            "<@U123> `x < 5` <https://a.b|link> <",
+            "<@U123> `x < 5` <https://a.b|link> <",
+        ),
+    ],
+)
+def test_tool_filter_is_independent_of_chunk_boundaries(
+    text: str, expected: str
+) -> None:
+    from tools.slack_session import _filter_tool_xml, _strip_tool_xml
+
+    assert _strip_tool_xml(text) == expected
+    for i in range(len(text) + 1):
+        assert "".join(_filter_tool_xml([text[:i], text[i:]])) == expected, i
+    assert "".join(_filter_tool_xml(iter(text))) == expected
+
+
+def test_unclosed_tool_block_is_discarded_only_for_this_turn() -> None:
+    from tools.slack_session import SlackSession
+
+    client = _make_client()
+    backend = _make_backend(chunks=["<tool_call>", "incomplete"])
+    backend.next_turn.return_value = iter(["Next turn"])
+    session = SlackSession("ts1", "C123", client, backend)
+    session._run_turn("task", True)
+    client.chat_postMessage.assert_not_called()
+
+    session._run_turn("follow up", False)
+    client.chat_postMessage.assert_called_once_with(
+        channel="C123", thread_ts="ts1", text="Next turn"
+    )
+
+
 def test_session_stop_closes_immediately():
     from tools.slack_session import SlackSession
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from typing import Callable, Optional
 
 from slack_sdk import WebClient
@@ -30,18 +31,77 @@ _CODE_FENCE_RE = re.compile(r"```[\s\S]+?```")
 # Matches code blocks (multi-line) and inline code — skip these during mrkdwn conversion
 _CODE_SEGMENT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
 
-# XML tool call / result blocks the claude CLI may narrate in text output
-_TOOL_XML_RE = re.compile(
-    r"<(function_calls|function_results|invoke|tool_call|tool_response"
-    r"|write_file|read_file|bash|str_replace_editor|create_file|delete_file)"
-    r"[^>]*>[\s\S]*?</\1>",
-    re.IGNORECASE,
+# XML tool call / result blocks the claude CLI may narrate in text output.
+_TOOL_TAGS = {
+    "function_calls",
+    "function_results",
+    "invoke",
+    "tool_call",
+    "tool_response",
+    "write_file",
+    "read_file",
+    "bash",
+    "str_replace_editor",
+    "create_file",
+    "delete_file",
+}
+# A chunk may end anywhere in a tag name, even immediately after '<' or '</'.
+_TOOL_PREFIXES = {
+    prefix + name[:i]
+    for name in _TOOL_TAGS
+    for prefix in ("<", "</")
+    for i in range(len(name))
+}
+_TAG_RE = re.compile(
+    r"""<(/?)([a-z_]*)(?=[\s/>]|\Z)                 # exact name or partial name
+        (?: [^<>"'] | "[^"<]*(?:"|\Z) | '[^'<]*(?:'|\Z) )*  # quoted '>' is data
+        (>|\Z)                                     # tag end or chunk boundary
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
+def _filter_tool_xml(chunks: Iterable[str]) -> Iterator[str]:
+    """Stream prose, carrying only an unfinished tag and the open tool names."""
+    open_tags: list[str] = []
+    pending = ""
+    for chunk in chunks:
+        text = pending + chunk
+        pending = ""
+        visible = []
+        start = 0
+        for tag in _TAG_RE.finditer(text):
+            closing, name, end = tag.groups()
+            name = name.lower()
+            if name not in _TOOL_TAGS and (
+                end or tag.group().lower() not in _TOOL_PREFIXES
+            ):
+                continue
+
+            tag_start, tag_end = tag.span()
+            if not open_tags:
+                visible.append(text[start:tag_start])
+            start = tag_end
+            if not end:
+                pending = tag.group()
+            elif closing and open_tags and open_tags[-1] == name:
+                open_tags.pop()
+            elif not closing and not tag.group().endswith("/>"):
+                open_tags.append(name)
+
+        if not open_tags:
+            visible.append(text[start:])
+        # Empty chunks still count as backend activity for the idle timer.
+        yield "".join(visible)
+
+    # Restore ambiguous prose like a trailing '<', but drop truncated tool XML.
+    if not open_tags and pending.lower() in _TOOL_PREFIXES:
+        yield pending
+
+
 def _strip_tool_xml(text: str) -> str:
-    """Remove tool call XML blocks from streaming output before posting to Slack."""
-    return _TOOL_XML_RE.sub("", text).strip()
+    """Apply the same filter to a single-turn response."""
+    return "".join(_filter_tool_xml([text])).strip()
 
 
 def _md_to_mrkdwn(text: str) -> str:
@@ -208,10 +268,12 @@ class SlackSession:
                 buffer = ""
                 last_flush = time.time()
 
-                for chunk in chunks:
-                    buffer += chunk
+                for chunk in _filter_tool_xml(chunks):
                     self._reset_idle()
-                    if "\n\n" in buffer or (time.time() - last_flush) >= _CHUNK_PAUSE:
+                    buffer += chunk
+                    if buffer and (
+                        "\n\n" in buffer or (time.time() - last_flush) >= _CHUNK_PAUSE
+                    ):
                         self._post_chunk(buffer.strip())
                         buffer = ""
                         last_flush = time.time()
@@ -278,10 +340,6 @@ class SlackSession:
     # ------------------------------------------------------------------
 
     def _post_chunk(self, text: str) -> None:
-        if not text:
-            return
-
-        text = _strip_tool_xml(text)
         if not text:
             return
 
